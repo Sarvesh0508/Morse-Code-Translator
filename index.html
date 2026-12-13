@@ -3,7 +3,15 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>MorseFlix Pro - Interactive Translator & Synthesizer</title>
+  <title>MorseFlix | Morse Code Translator & Audio Studio</title>
+  <meta name="description" content="Translate text and Morse code in real time, listen with adjustable speed, pitch and volume, and export Morse audio as WAV — right in your browser.">
+  <meta name="theme-color" content="#0a0a0a">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="MorseFlix | Morse Code Translator & Audio Studio">
+  <meta property="og:description" content="A browser-based Morse translator with live conversion, audio synthesis and WAV export.">
+  <meta property="og:url" content="https://morse-code-translator-khaki.vercel.app/">
+  <meta name="twitter:card" content="summary">
+  <link rel="canonical" href="https://morse-code-translator-khaki.vercel.app/">
   <!-- Google Fonts -->
   <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   <!-- GSAP for animations -->
@@ -867,7 +875,16 @@
     let playbackTimeouts = [];
     let activeNodes = [];
     let audioCtx = null;
-    let history = JSON.parse(localStorage.getItem('morseflix_history')) || [];
+    // Local browser history is untrusted input: recover safely if storage is malformed.
+    let history = [];
+    try {
+      const storedHistory = JSON.parse(localStorage.getItem('morseflix_history') || '[]');
+      history = Array.isArray(storedHistory)
+        ? storedHistory.filter(item => item && typeof item.orig === 'string' && typeof item.trans === 'string').slice(0, 10)
+        : [];
+    } catch (error) {
+      localStorage.removeItem('morseflix_history');
+    }
 
     // --- Auto-Translate & Detection Engine ---
     function isMorse(str) {
@@ -1190,27 +1207,60 @@
 
     // Save Translation to Log
     function renderHistory() {
+      historyList.replaceChildren();
       if (history.length === 0) {
-        historyList.innerHTML = `<div class="no-history">No saved translations.</div>`;
+        const emptyState = document.createElement('div');
+        emptyState.className = 'no-history';
+        emptyState.textContent = 'No saved translations.';
+        historyList.appendChild(emptyState);
         return;
       }
-
-      historyList.innerHTML = history.map((item, idx) => `
-        <div class="history-item">
-          <div class="history-text" onclick="loadHistoryItem(${idx})">
-            <span class="history-orig">${item.orig}</span>
-            <span class="history-trans">${item.trans}</span>
-          </div>
-          <div class="history-actions">
-            <button class="history-btn" onclick="copyHistoryItem(${idx})" title="Copy translation">
-              <i class="fa-solid fa-copy"></i>
-            </button>
-            <button class="history-btn" onclick="deleteHistoryItem(${idx})" title="Delete item">
-              <i class="fa-solid fa-trash"></i>
-            </button>
-          </div>
-        </div>
-      `).join('');
+      history.forEach((item, idx) => {
+        const row = document.createElement('div');
+        row.className = 'history-item';
+        const content = document.createElement('div');
+        content.className = 'history-text';
+        content.tabIndex = 0;
+        content.setAttribute('role', 'button');
+        content.setAttribute('aria-label', 'Load saved translation');
+        const original = document.createElement('span');
+        original.className = 'history-orig';
+        original.textContent = item.orig;
+        const translated = document.createElement('span');
+        translated.className = 'history-trans';
+        translated.textContent = item.trans;
+        content.append(original, translated);
+        content.addEventListener('click', () => loadHistoryItem(idx));
+        content.addEventListener('keydown', event => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            loadHistoryItem(idx);
+          }
+        });
+        const actions = document.createElement('div');
+        actions.className = 'history-actions';
+        const copyButton = document.createElement('button');
+        copyButton.className = 'history-btn';
+        copyButton.type = 'button';
+        copyButton.title = 'Copy translation';
+        copyButton.setAttribute('aria-label', 'Copy saved translation');
+        const copyIcon = document.createElement('i');
+        copyIcon.className = 'fa-solid fa-copy';
+        copyButton.appendChild(copyIcon);
+        copyButton.addEventListener('click', () => copyHistoryItem(idx));
+        const deleteButton = document.createElement('button');
+        deleteButton.className = 'history-btn';
+        deleteButton.type = 'button';
+        deleteButton.title = 'Delete item';
+        deleteButton.setAttribute('aria-label', 'Delete saved translation');
+        const deleteIcon = document.createElement('i');
+        deleteIcon.className = 'fa-solid fa-trash';
+        deleteButton.appendChild(deleteIcon);
+        deleteButton.addEventListener('click', () => deleteHistoryItem(idx));
+        actions.append(copyButton, deleteButton);
+        row.append(content, actions);
+        historyList.appendChild(row);
+      });
     }
 
     saveBtn.addEventListener('click', () => {
