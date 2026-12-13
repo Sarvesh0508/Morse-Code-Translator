@@ -88,7 +88,7 @@ Node.js 22 or newer is recommended for the zero-dependency quality checks. No ru
 npm test
 ```
 
-The GitHub Actions workflow runs the test suite for pushes to the main and portfolio upgrade branches and for pull requests targeting main. These automated checks complement, rather than replace, browser-based manual testing.
+GitHub Actions runs the same test command on pushes to the default branch and the upgrade branch, and on pull requests targeting the default branch. The automated suite is a regression check; it does not replace browser testing.
 
 ## Vercel deployment
 
@@ -121,14 +121,21 @@ Connect the GitHub repository and deploy the `main` branch. Use preview deployme
 - Automatic detection treats input made only of dots, dashes, slashes and whitespace as Morse code; some plain-text strings made only from those characters are ambiguous.
 - Translation and history are local to one browser profile; there is no cloud sync or user account.
 - External CDN assets require an internet connection.
-- There is currently no automated test runner; the checklist above is a manual smoke test.
+- The automated suite covers selected regression checks. The checklist above covers additional browser behaviour that still requires manual verification.
 
 ## Planned improvements
 
-- Add automated unit tests for character mappings, spacing and ambiguous input.
 - Improve keyboard navigation and screen-reader announcements.
 - Add a dedicated settings panel for playback and history controls.
 - Capture genuine application screenshots and a short demo walkthrough.
+
+## Contributing
+
+This is a personal portfolio project. Keep proposed changes focused, explain the user-facing reason, and avoid adding dependencies without a clear need. Before opening a pull request, run `npm test`, check the browser console, and test the affected feature at desktop and mobile widths. Update the manual checklist when behaviour changes.
+
+## Reporting a problem
+
+Include your browser and device, clear reproduction steps, expected behaviour and actual behaviour. Do not include credentials, private data or personal information in an issue.
 
 ## License
 
