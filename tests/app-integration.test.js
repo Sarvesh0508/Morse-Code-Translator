@@ -1,0 +1,267 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const core = require("../morse-core");
+
+function createFakeDom(initialStorage = {}) {
+  const elementsById = new Map();
+  const modeButtons = [];
+  const tabButtons = [];
+
+  function makeClassList(el) {
+    const set = new Set();
+    return {
+      add: (...cls) => cls.forEach(c => set.add(c)),
+      remove: (...cls) => cls.forEach(c => set.delete(c)),
+      toggle: (c, force) => {
+        if (force === undefined) {
+          if (set.has(c)) { set.delete(c); return false; }
+          set.add(c); return true;
+        }
+        if (force) set.add(c); else set.delete(c);
+        return Boolean(force);
+      },
+      contains: c => set.has(c),
+      toString: () => Array.from(set).join(" ")
+    };
+  }
+
+  function makeElement(tagName, id = null, dataset = {}) {
+    const listeners = new Map();
+    const attrs = new Map();
+    const el = {
+      tagName: tagName.toUpperCase(),
+      id,
+      dataset: { ...dataset },
+      style: {},
+      children: [],
+      value: "",
+      textContent: "",
+      hidden: false,
+      disabled: false,
+      selectionStart: 0,
+      selectionEnd: 0,
+      className: "",
+      title: "",
+      href: "",
+      download: "",
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: k => attrs.get(k) ?? null,
+      addEventListener: (type, fn) => {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatchEvent: (event) => {
+        const evt = { target: el, ...event };
+        (listeners.get(evt.type) || []).forEach(fn => fn(evt));
+      },
+      click: () => el.dispatchEvent({ type: "click" }),
+      focus: () => {},
+      select: () => {},
+      setSelectionRange: (s, e) => { el.selectionStart = s; el.selectionEnd = e; },
+      appendChild: child => { el.children.push(child); return child; },
+      append: (...nodes) => { el.children.push(...nodes); },
+      replaceChildren: (...nodes) => { el.children = [...nodes]; },
+      remove: () => {}
+    };
+    el.classList = makeClassList(el);
+    if (id) elementsById.set(id, el);
+    return el;
+  }
+
+  const body = makeElement("body");
+  const ids = [
+    "inputText", "outputText", "detectBadge", "outputLabel", "translationNotice",
+    "playBtn", "playBtnLabel", "stopBtn", "exportWavBtn", "exportBtnLabel",
+    "blinkLight", "statusText", "clearBtn", "copyBtn", "saveBtn",
+    "themeToggle", "themeBtnText", "themeColorMeta", "searchDict",
+    "cheatGrid", "historyList", "clearHistoryBtn",
+    "wpmSlider", "wpmVal", "freqSlider", "freqVal", "volSlider", "volVal",
+    "toast", "toastMsg"
+  ];
+  ids.forEach(id => makeElement("div", id));
+  elementsById.get("wpmSlider").value = "20";
+  elementsById.get("freqSlider").value = "700";
+  elementsById.get("volSlider").value = "50";
+
+  ["auto", "text", "morse"].forEach((mode, i) => {
+    const b = makeElement("button", null, { mode });
+    if (i === 0) b.classList.add("active");
+    modeButtons.push(b);
+  });
+
+  ["all", "letters", "numbers", "symbols"].forEach((tab, i) => {
+    const b = makeElement("button", null, { tab });
+    if (i === 0) b.classList.add("active");
+    tabButtons.push(b);
+  });
+
+  const storageMap = new Map(Object.entries(initialStorage));
+  const localStorage = {
+    getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v)),
+    removeItem: k => storageMap.delete(k)
+  };
+
+  let copiedText = "";
+  let createdBlob = null;
+  const document = {
+    body,
+    getElementById: id => elementsById.get(id) || null,
+    querySelectorAll: selector => {
+      if (selector === ".mode-btn") return modeButtons;
+      if (selector === ".tab-btn") return tabButtons;
+      return [];
+    },
+    createElement: tag => makeElement(tag),
+    createElementNS: (_ns, tag) => makeElement(tag),
+    execCommand: () => true
+  };
+
+  const windowListeners = new Map();
+  const windowObj = {
+    MorseCore: core,
+    localStorage,
+    addEventListener: (type, fn) => {
+      if (!windowListeners.has(type)) windowListeners.set(type, []);
+      windowListeners.get(type).push(fn);
+    }
+  };
+
+  const context = {
+    window: windowObj,
+    document,
+    navigator: {
+      clipboard: {
+        writeText: async text => { copiedText = text; }
+      }
+    },
+    Blob: class FakeBlob {
+      constructor(parts, opts) {
+        this.parts = parts;
+        this.type = opts?.type;
+        createdBlob = this;
+      }
+    },
+    URL: {
+      createObjectURL: () => "blob:mock-wav",
+      revokeObjectURL: () => {}
+    },
+    setTimeout,
+    clearTimeout,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    console
+  };
+  context.globalThis = context;
+
+  const appCode = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
+  vm.runInNewContext(appCode, context);
+
+  return {
+    el: id => elementsById.get(id),
+    body,
+    modeButtons,
+    tabButtons,
+    storageMap,
+    getCopiedText: () => copiedText,
+    getCreatedBlob: () => createdBlob
+  };
+}
+
+test("app translates text, Morse, handles manual mode override, and shows notices", () => {
+  const dom = createFakeDom();
+  const input = dom.el("inputText");
+  const output = dom.el("outputText");
+  const badge = dom.el("detectBadge");
+  const notice = dom.el("translationNotice");
+
+  // Auto text -> Morse
+  input.value = "SOS";
+  input.dispatchEvent({ type: "input" });
+  assert.equal(output.textContent, "... --- ...");
+  assert.equal(badge.textContent, "Detected: Text");
+  assert.equal(notice.hidden, true);
+
+  // Auto Morse -> Text
+  input.value = ".... .. / - .... . .-. .";
+  input.dispatchEvent({ type: "input" });
+  assert.equal(output.textContent, "HI THERE");
+  assert.equal(badge.textContent, "Detected: Morse Code");
+
+  // Manual override: Text -> Morse for "..." so punctuation can be encoded
+  dom.modeButtons[1].click(); // 'text'
+  input.value = "...";
+  input.dispatchEvent({ type: "input" });
+  assert.equal(output.textContent, ".-.-.- .-.-.- .-.-.-");
+  assert.equal(badge.textContent, "Locked: Text → Morse");
+
+  // Unsupported character notice
+  input.value = "A#B";
+  input.dispatchEvent({ type: "input" });
+  assert.match(notice.textContent, /Unsupported character/);
+  assert.equal(notice.hidden, false);
+});
+
+test("app recovers from malformed storage and supports history save, reload, delete, and clear", () => {
+  const dom = createFakeDom({
+    morseflix_history: "{corrupted json",
+    morseflix_theme: "light"
+  });
+
+  // Theme restored on startup
+  assert.equal(dom.body.classList.contains("light-mode"), true);
+  assert.equal(dom.el("themeToggle").getAttribute("aria-pressed"), "true");
+
+  // Malformed history cleared cleanly
+  assert.equal(dom.el("historyList").children[0].textContent, "No saved translations.");
+
+  // Save a translation
+  const input = dom.el("inputText");
+  input.value = "HELLO";
+  input.dispatchEvent({ type: "input" });
+  dom.el("saveBtn").click();
+  assert.equal(dom.el("historyList").children.length, 1);
+
+  // Clear workspace then reload from history
+  dom.el("clearBtn").click();
+  assert.equal(input.value, "");
+  dom.el("historyList").children[0].children[0].click(); // loadButton
+  assert.equal(input.value, "HELLO");
+  assert.equal(dom.el("outputText").textContent, ".... . .-.. .-.. ---");
+
+  // Delete entry and verify empty state
+  dom.el("historyList").children[0].children[1].children[1].click(); // deleteButton
+  assert.equal(dom.el("historyList").children[0].textContent, "No saved translations.");
+});
+
+test("app supports theme toggle, dictionary filtering, and WAV blob generation", async () => {
+  const dom = createFakeDom();
+
+  // Theme toggle persists
+  dom.el("themeToggle").click();
+  assert.equal(dom.body.classList.contains("light-mode"), true);
+  assert.equal(dom.storageMap.get("morseflix_theme"), "light");
+
+  // Dictionary tabs and empty search state
+  assert.equal(dom.el("cheatGrid").children.length, 54);
+  dom.tabButtons[2].click(); // numbers
+  assert.equal(dom.el("cheatGrid").children.length, 10);
+  dom.el("searchDict").value = "NOTFOUND";
+  dom.el("searchDict").dispatchEvent({ type: "input" });
+  assert.equal(dom.el("cheatGrid").children[0].textContent, "No matching characters found.");
+
+  // WAV export creates valid audio/wav Blob
+  dom.el("inputText").value = "SOS";
+  dom.el("inputText").dispatchEvent({ type: "input" });
+  dom.el("exportWavBtn").click();
+  await new Promise(resolve => setTimeout(resolve, 30));
+
+  const blob = dom.getCreatedBlob();
+  assert.ok(blob);
+  assert.equal(blob.type, "audio/wav");
+  assert.ok(blob.parts[0] instanceof Uint8Array);
+  assert.equal(String.fromCharCode(...blob.parts[0].slice(0, 4)), "RIFF");
+});

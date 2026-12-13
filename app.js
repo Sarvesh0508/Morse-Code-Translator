@@ -1,517 +1,883 @@
-// --- Morse Code Mapping Data ---
-    const { morseMap, revMap, isMorse, translateTextToMorse, translateMorseToText, getMorseTimeline } = window.MorseCore;
+(function () {
+  "use strict";
 
-// --- DOM Elements ---
-    const inputText = document.getElementById('inputText');
-    const outputText = document.getElementById('outputText');
-    const detectBadge = document.getElementById('detectBadge');
-    const outputLabel = document.getElementById('outputLabel');
-    const playBtn = document.getElementById('playBtn');
-    const stopBtn = document.getElementById('stopBtn');
-    const exportWavBtn = document.getElementById('exportWavBtn');
-    const blinkLight = document.getElementById('blinkLight');
-    const statusText = document.getElementById('statusText');
-    const clearBtn = document.getElementById('clearBtn');
-    const copyBtn = document.getElementById('copyBtn');
-    const saveBtn = document.getElementById('saveBtn');
-    const themeToggle = document.getElementById('themeToggle');
-    const searchDict = document.getElementById('searchDict');
-    const cheatGrid = document.getElementById('cheatGrid');
-    const historyList = document.getElementById('historyList');
-    const clearHistoryBtn = document.getElementById('clearHistoryBtn');
-    
-    // Sliders
-    const wpmSlider = document.getElementById('wpmSlider');
-    const wpmVal = document.getElementById('wpmVal');
-    const freqSlider = document.getElementById('freqSlider');
-    const freqVal = document.getElementById('freqVal');
-    const volSlider = document.getElementById('volSlider');
-    const volVal = document.getElementById('volVal');
+  const {
+    morseMap,
+    isMorse,
+    translateTextDetailed,
+    translateMorseDetailed,
+    getMorseTimeline,
+    renderMorsePcm,
+    encodeWavPcm16,
+    sanitizeHistory,
+    normalizeTheme,
+    MAX_HISTORY_ITEMS
+  } = window.MorseCore;
 
-    // --- Global State ---
-    let currentInputMode = 'text'; // 'text' or 'morse'
-    let currentTranslation = '';
-    let playbackTimeouts = [];
-    let activeNodes = [];
-    let audioCtx = null;
-    // Local browser history is untrusted input: recover safely if storage is malformed.
-    let history = [];
+  const HISTORY_KEY = "morseflix_history";
+  const THEME_KEY = "morseflix_theme";
+
+  // --- DOM Elements ---
+  const inputText = document.getElementById("inputText");
+  const outputText = document.getElementById("outputText");
+  const detectBadge = document.getElementById("detectBadge");
+  const outputLabel = document.getElementById("outputLabel");
+  const translationNotice = document.getElementById("translationNotice");
+  const modeButtons = Array.from(document.querySelectorAll(".mode-btn"));
+
+  const playBtn = document.getElementById("playBtn");
+  const playBtnLabel = document.getElementById("playBtnLabel");
+  const stopBtn = document.getElementById("stopBtn");
+  const exportWavBtn = document.getElementById("exportWavBtn");
+  const exportBtnLabel = document.getElementById("exportBtnLabel");
+  const blinkLight = document.getElementById("blinkLight");
+  const statusText = document.getElementById("statusText");
+
+  const clearBtn = document.getElementById("clearBtn");
+  const copyBtn = document.getElementById("copyBtn");
+  const saveBtn = document.getElementById("saveBtn");
+  const themeToggle = document.getElementById("themeToggle");
+  const themeBtnText = document.getElementById("themeBtnText");
+  const themeColorMeta = document.getElementById("themeColorMeta");
+  const searchDict = document.getElementById("searchDict");
+  const cheatGrid = document.getElementById("cheatGrid");
+  const tabButtons = Array.from(document.querySelectorAll(".tab-btn"));
+  const historyList = document.getElementById("historyList");
+  const clearHistoryBtn = document.getElementById("clearHistoryBtn");
+
+  const wpmSlider = document.getElementById("wpmSlider");
+  const wpmVal = document.getElementById("wpmVal");
+  const freqSlider = document.getElementById("freqSlider");
+  const freqVal = document.getElementById("freqVal");
+  const volSlider = document.getElementById("volSlider");
+  const volVal = document.getElementById("volVal");
+
+  const toastEl = document.getElementById("toast");
+  const toastMsgEl = document.getElementById("toastMsg");
+
+  // --- Application State ---
+  let selectedMode = "auto"; // 'auto' | 'text' | 'morse'
+  let resolvedInputMode = "text"; // 'text' | 'morse'
+  let currentTranslation = "";
+  let history = [];
+
+  let audioCtx = null;
+  let masterGain = null;
+  let activeNodes = [];
+  let ledAnimationFrameId = null;
+  let finishTimeoutId = null;
+  let playbackSessionId = 0;
+  let isPlaying = false;
+  let isExporting = false;
+  let toastTimeoutId = null;
+
+  // --- Safe Storage Helpers ---
+  function safeGetStorage(key) {
     try {
-      const storedHistory = JSON.parse(localStorage.getItem('morseflix_history') || '[]');
-      history = Array.isArray(storedHistory)
-        ? storedHistory.filter(item => item && typeof item.orig === 'string' && typeof item.trans === 'string').slice(0, 10)
-        : [];
-    } catch (error) {
-      localStorage.removeItem('morseflix_history');
+      return window.localStorage.getItem(key);
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function safeSetStorage(key, value) {
+    try {
+      window.localStorage.setItem(key, value);
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function safeRemoveStorage(key) {
+    try {
+      window.localStorage.removeItem(key);
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  // --- Safe Clipboard Helper ---
+  async function copyTextToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_err) {
+        // Fall through to legacy fallback
+      }
     }
 
-    // --- Auto-Translate & Detection Engine ---
-    function runTranslation() {
-      const input = inputText.value;
-      
-      if (!input.trim()) {
-        outputText.innerHTML = `<span class="output-placeholder">Start typing to see live conversion...</span>`;
-        detectBadge.textContent = 'Auto-Detecting';
-        currentTranslation = '';
-        return;
-      }
+    const helper = document.createElement("textarea");
+    helper.value = text;
+    helper.setAttribute("readonly", "");
+    helper.style.position = "fixed";
+    helper.style.top = "-9999px";
+    helper.style.left = "-9999px";
+    document.body.appendChild(helper);
+    helper.select();
+    let copied = false;
+    try {
+      copied = document.execCommand("copy");
+    } catch (_err) {
+      copied = false;
+    }
+    helper.remove();
+    return copied;
+  }
 
-      if (isMorse(input)) {
-        currentInputMode = 'morse';
-        detectBadge.textContent = 'Detected: Morse Code';
-        outputLabel.textContent = 'Decoded English Text';
-        currentTranslation = translateMorseToText(input);
-        outputText.textContent = currentTranslation;
+  // --- SVG Icon Builder (no innerHTML) ---
+  function createSvgIcon(paths, className = "icon") {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("class", className);
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+
+    for (const def of paths) {
+      const el = document.createElementNS(svgNS, def.tag);
+      for (const [attr, val] of Object.entries(def.attrs)) {
+        el.setAttribute(attr, val);
+      }
+      svg.appendChild(el);
+    }
+    return svg;
+  }
+
+  function createCopyIcon() {
+    return createSvgIcon([
+      { tag: "rect", attrs: { width: "14", height: "14", x: "8", y: "8", rx: "2", ry: "2" } },
+      { tag: "path", attrs: { d: "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" } }
+    ]);
+  }
+
+  function createTrashIcon() {
+    return createSvgIcon([
+      { tag: "path", attrs: { d: "M3 6h18" } },
+      { tag: "path", attrs: { d: "M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" } },
+      { tag: "path", attrs: { d: "M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" } }
+    ]);
+  }
+
+  // --- Toast Notification ---
+  function showToast(message) {
+    toastMsgEl.textContent = message;
+    toastEl.classList.add("visible");
+    if (toastTimeoutId !== null) {
+      clearTimeout(toastTimeoutId);
+    }
+    toastTimeoutId = setTimeout(() => {
+      toastEl.classList.remove("visible");
+      toastTimeoutId = null;
+    }, 2400);
+  }
+
+  // --- Notice Banner Helper ---
+  function setNotice(message, type = "warn") {
+    if (!message) {
+      translationNotice.hidden = true;
+      translationNotice.textContent = "";
+      translationNotice.className = "translation-notice";
+      return;
+    }
+    translationNotice.hidden = false;
+    translationNotice.textContent = message;
+    translationNotice.className = type === "info" ? "translation-notice info" : "translation-notice";
+  }
+
+  function setPlaceholderOutput(message = "Start typing to see live conversion...") {
+    const span = document.createElement("span");
+    span.className = "output-placeholder";
+    span.textContent = message;
+    outputText.replaceChildren(span);
+  }
+
+  // --- Mode Management & Translation Engine ---
+  function setInputMode(mode) {
+    if (mode !== "auto" && mode !== "text" && mode !== "morse") return;
+    selectedMode = mode;
+    modeButtons.forEach(btn => {
+      const isSelected = btn.dataset.mode === mode;
+      btn.classList.toggle("active", isSelected);
+      btn.setAttribute("aria-pressed", String(isSelected));
+    });
+    runTranslation();
+  }
+
+  modeButtons.forEach(btn => {
+    btn.addEventListener("click", () => setInputMode(btn.dataset.mode));
+  });
+
+  function runTranslation() {
+    const rawInput = inputText.value;
+
+    if (!rawInput.trim()) {
+      setPlaceholderOutput();
+      currentTranslation = "";
+      if (selectedMode === "text") {
+        resolvedInputMode = "text";
+        detectBadge.textContent = "Locked: Text → Morse";
+        outputLabel.textContent = "Morse Code Output";
+      } else if (selectedMode === "morse") {
+        resolvedInputMode = "morse";
+        detectBadge.textContent = "Locked: Morse → Text";
+        outputLabel.textContent = "Decoded English Text";
       } else {
-        currentInputMode = 'text';
-        detectBadge.textContent = 'Detected: Text';
-        outputLabel.textContent = 'Morse Code Output';
-        currentTranslation = translateTextToMorse(input);
-        outputText.textContent = currentTranslation;
+        resolvedInputMode = "text";
+        detectBadge.textContent = "Auto-Detecting";
+        outputLabel.textContent = "Morse Code Output";
+      }
+      setNotice("");
+      return;
+    }
+
+    if (selectedMode === "text") {
+      resolvedInputMode = "text";
+    } else if (selectedMode === "morse") {
+      resolvedInputMode = "morse";
+    } else {
+      resolvedInputMode = isMorse(rawInput) ? "morse" : "text";
+    }
+
+    if (resolvedInputMode === "morse") {
+      const result = translateMorseDetailed(rawInput);
+      currentTranslation = result.output;
+      detectBadge.textContent = selectedMode === "auto"
+        ? "Detected: Morse Code"
+        : "Locked: Morse → Text";
+      outputLabel.textContent = "Decoded English Text";
+
+      if (result.output) {
+        outputText.textContent = result.output;
+      } else {
+        setPlaceholderOutput("Only word separators (/) entered — add . or - to decode.");
+      }
+
+      if (result.hasInvalid) {
+        const preview = result.invalidGroups.slice(0, 5).join(", ");
+        const suffix = result.invalidGroups.length > 5 ? " ..." : "";
+        setNotice(`Unrecognized Morse group(s) decoded as ?: ${preview}${suffix}`);
+      } else if (selectedMode === "auto") {
+        setNotice('Detected Morse symbols (. - /). Select "Text → Morse" if you meant punctuation.', "info");
+      } else {
+        setNotice("");
+      }
+    } else {
+      const result = translateTextDetailed(rawInput);
+      currentTranslation = result.output;
+      detectBadge.textContent = selectedMode === "auto"
+        ? "Detected: Text"
+        : "Locked: Text → Morse";
+      outputLabel.textContent = "Morse Code Output";
+      outputText.textContent = result.output;
+
+      if (result.hasUnsupported) {
+        const preview = result.unsupported.slice(0, 8).join(" ");
+        const suffix = result.unsupported.length > 8 ? " ..." : "";
+        setNotice(`Unsupported character(s) marked with \uFFFD (skipped in audio): ${preview}${suffix}`);
+      } else {
+        setNotice("");
+      }
+    }
+  }
+
+  inputText.addEventListener("input", runTranslation);
+
+  // --- Web Audio Synthesis Engine ---
+  function getActiveMorseString() {
+    if (resolvedInputMode === "text") {
+      return currentTranslation;
+    }
+    return inputText.value.trim();
+  }
+
+  function clearPlaybackVisuals() {
+    if (ledAnimationFrameId !== null) {
+      cancelAnimationFrame(ledAnimationFrameId);
+      ledAnimationFrameId = null;
+    }
+    if (finishTimeoutId !== null) {
+      clearTimeout(finishTimeoutId);
+      finishTimeoutId = null;
+    }
+    blinkLight.classList.remove("active");
+    isPlaying = false;
+    playBtnLabel.textContent = "Play Audio";
+    playBtn.setAttribute("aria-pressed", "false");
+  }
+
+  function releaseActiveAudioNodes() {
+    if (masterGain && audioCtx && audioCtx.state === "running") {
+      try {
+        const now = audioCtx.currentTime;
+        masterGain.gain.cancelScheduledValues(now);
+        masterGain.gain.setValueAtTime(masterGain.gain.value, now);
+        masterGain.gain.linearRampToValueAtTime(0, now + 0.008);
+      } catch (_err) {
+        // Ignore ramp errors on closing context
       }
     }
 
-    inputText.addEventListener('input', runTranslation);
-
-    // --- Audio Synthesis Timings & Engine ---
-    function stopAudio() {
-      // Clear timeouts
-      playbackTimeouts.forEach(clearTimeout);
-      playbackTimeouts = [];
-
-      // Stop source nodes
-      activeNodes.forEach(node => {
-        try { node.stop(); } catch(e) {}
-      });
-      activeNodes = [];
-
-      // Close Audio Context
-      if (audioCtx) {
-        try { audioCtx.close(); } catch(e) {}
-        audioCtx = null;
+    const nodesToStop = activeNodes;
+    activeNodes = [];
+    nodesToStop.forEach(({ osc, gainNode }) => {
+      try {
+        osc.onended = null;
+        osc.stop(audioCtx ? audioCtx.currentTime + 0.01 : 0);
+      } catch (_err) {
+        // Ignore already-stopped oscillators
       }
+      setTimeout(() => {
+        try { osc.disconnect(); } catch (_err) {}
+        try { gainNode.disconnect(); } catch (_err) {}
+      }, 25);
+    });
+    masterGain = null;
+  }
 
-      blinkLight.classList.remove('active');
-      statusText.textContent = 'Idle';
+  function stopAudio(options = {}) {
+    const { silentStatus = false } = options;
+    playbackSessionId += 1;
+    clearPlaybackVisuals();
+    releaseActiveAudioNodes();
+    if (!silentStatus && !isExporting) {
+      statusText.textContent = "Idle";
     }
+  }
 
-    function playMorseCode() {
-      stopAudio();
-      
-      const morse = currentInputMode === 'text' ? currentTranslation : inputText.value.trim();
-      if (!morse) {
-        showToast('Please type something to translate and play!');
+  async function ensureAudioContext() {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) {
+      return null;
+    }
+    if (!audioCtx || audioCtx.state === "closed") {
+      audioCtx = new AudioContextClass();
+    }
+    if (audioCtx.state === "suspended") {
+      await audioCtx.resume();
+    }
+    return audioCtx;
+  }
+
+  function startLedSyncLoop(ctx, startTime, timeline, totalDuration, sessionId) {
+    let eventIdx = 0;
+
+    function tick() {
+      if (sessionId !== playbackSessionId || !isPlaying) return;
+
+      const elapsed = ctx.currentTime - startTime;
+      if (elapsed >= totalDuration) {
+        stopAudio();
         return;
       }
 
-      const wpm = parseInt(wpmSlider.value);
-      const frequency = parseInt(freqSlider.value);
-      const volume = parseInt(volSlider.value) / 100;
+      while (
+        eventIdx < timeline.length &&
+        elapsed >= timeline[eventIdx].time + timeline[eventIdx].duration
+      ) {
+        eventIdx += 1;
+      }
 
-      const { timeline, totalDuration } = getMorseTimeline(morse, wpm);
+      const active =
+        eventIdx < timeline.length &&
+        elapsed >= timeline[eventIdx].time &&
+        elapsed < timeline[eventIdx].time + timeline[eventIdx].duration;
 
-      // Create Web Audio Context
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const mainGain = audioCtx.createGain();
-      mainGain.gain.setValueAtTime(volume * 0.2, audioCtx.currentTime); // keep max output comfortable
-      mainGain.connect(audioCtx.destination);
-
-      statusText.textContent = 'Synthesizing...';
-
-      timeline.forEach(event => {
-        const osc = audioCtx.createOscillator();
-        const gainNode = audioCtx.createGain();
-
-        osc.frequency.setValueAtTime(frequency, audioCtx.currentTime + event.time);
-        
-        // Prevent clicking sounds by ramping volume envelope
-        gainNode.gain.setValueAtTime(0, audioCtx.currentTime + event.time);
-        gainNode.gain.linearRampToValueAtTime(1, audioCtx.currentTime + event.time + 0.005);
-        gainNode.gain.setValueAtTime(1, audioCtx.currentTime + event.time + event.duration - 0.005);
-        gainNode.gain.linearRampToValueAtTime(0, audioCtx.currentTime + event.time + event.duration);
-
-        osc.connect(gainNode);
-        gainNode.connect(mainGain);
-
-        osc.start(audioCtx.currentTime + event.time);
-        osc.stop(audioCtx.currentTime + event.time + event.duration);
-
-        activeNodes.push(osc);
-
-        // Sync LED flasher
-        const startTimeout = setTimeout(() => {
-          blinkLight.classList.add('active');
-          statusText.textContent = 'Transmitting...';
-        }, event.time * 1000);
-
-        const endTimeout = setTimeout(() => {
-          blinkLight.classList.remove('active');
-        }, (event.time + event.duration) * 1000);
-
-        playbackTimeouts.push(startTimeout, endTimeout);
-      });
-
-      const finishTimeout = setTimeout(() => {
-        statusText.textContent = 'Idle';
-        blinkLight.classList.remove('active');
-      }, totalDuration * 1000);
-
-      playbackTimeouts.push(finishTimeout);
+      blinkLight.classList.toggle("active", active);
+      ledAnimationFrameId = requestAnimationFrame(tick);
     }
 
-    playBtn.addEventListener('click', playMorseCode);
-    stopBtn.addEventListener('click', stopAudio);
+    ledAnimationFrameId = requestAnimationFrame(tick);
+  }
 
-    // --- Offline WAV Exporter ---
-    function bufferToWav(buffer) {
-      let numOfChan = buffer.numberOfChannels,
-          length = buffer.length * numOfChan * 2 + 44,
-          bufferArr = new ArrayBuffer(length),
-          view = new DataView(bufferArr),
-          channels = [], i, sample,
-          offset = 0,
-          pos = 0;
+  async function playMorseCode() {
+    stopAudio({ silentStatus: true });
+    const sessionId = ++playbackSessionId;
 
-      // write WAV header
-      setUint32(0x46464952);                         // "RIFF"
-      setUint32(length - 8);                         // file length - 8
-      setUint32(0x45564157);                         // "WAVE"
-
-      setUint32(0x20746d66);                         // "fmt " chunk
-      setUint32(16);                                 // chunk length
-      setUint16(1);                                  // sample format (raw PCM)
-      setUint16(numOfChan);                          // channel count
-      setUint32(buffer.sampleRate);                  // sample rate
-      setUint32(buffer.sampleRate * 2 * numOfChan);  // byte rate
-      setUint16(numOfChan * 2);                      // block align
-      setUint16(16);                                 // bits per sample
-
-      setUint32(0x61746164);                         // "data" - chunk
-      setUint32(length - pos - 4);                   // chunk length
-
-      for(i=0; i<buffer.numberOfChannels; i++)
-        channels.push(buffer.getChannelData(i));
-
-      while(pos < length) {
-        for(i=0; i<numOfChan; i++) {
-          sample = Math.max(-1, Math.min(1, channels[i][offset]));
-          sample = (sample < 0 ? sample * 0x8000 : sample * 0x7FFF);
-          view.setInt16(pos, sample, true);
-          pos += 2;
-        }
-        offset++;
-      }
-
-      return new Blob([bufferArr], {type: "audio/wav"});
-
-      function setUint16(data) {
-        view.setUint16(pos, data, true);
-        pos += 2;
-      }
-
-      function setUint32(data) {
-        view.setUint32(pos, data, true);
-        pos += 4;
-      }
+    const morse = getActiveMorseString();
+    if (!morse) {
+      statusText.textContent = "Idle";
+      showToast("Please type something to translate and play!");
+      return;
     }
 
-    function exportMorseWav() {
-      const morse = currentInputMode === 'text' ? currentTranslation : inputText.value.trim();
-      if (!morse) {
-        showToast('Please type something to export!');
-        return;
+    const wpm = Number(wpmSlider.value);
+    const frequency = Number(freqSlider.value);
+    const volume = Number(volSlider.value) / 100;
+
+    let timelineData;
+    try {
+      timelineData = getMorseTimeline(morse, wpm);
+    } catch (err) {
+      statusText.textContent = "Idle";
+      showToast(err.message || "Invalid playback settings.");
+      return;
+    }
+
+    const { timeline, totalDuration } = timelineData;
+    if (timeline.length === 0) {
+      statusText.textContent = "Idle";
+      showToast("No valid Morse symbols (. or -) to play.");
+      return;
+    }
+
+    statusText.textContent = "Initializing audio...";
+    let ctx;
+    try {
+      ctx = await ensureAudioContext();
+    } catch (_err) {
+      ctx = null;
+    }
+
+    if (sessionId !== playbackSessionId) return;
+
+    if (!ctx) {
+      statusText.textContent = "Audio unsupported";
+      showToast("Web Audio API is unavailable in this browser.");
+      return;
+    }
+
+    const startTime = ctx.currentTime + 0.025;
+    const gainMaster = ctx.createGain();
+    gainMaster.gain.setValueAtTime(volume * 0.25, ctx.currentTime);
+    gainMaster.connect(ctx.destination);
+    masterGain = gainMaster;
+
+    isPlaying = true;
+    playBtnLabel.textContent = "Replay";
+    playBtn.setAttribute("aria-pressed", "true");
+    statusText.textContent = volume === 0 ? "Transmitting (Muted)..." : "Transmitting...";
+
+    for (const event of timeline) {
+      const osc = ctx.createOscillator();
+      const gainNode = ctx.createGain();
+
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(frequency, startTime + event.time);
+
+      const ramp = Math.min(0.005, event.duration * 0.25);
+      const t0 = startTime + event.time;
+      const t1 = t0 + event.duration;
+
+      gainNode.gain.setValueAtTime(0, t0);
+      gainNode.gain.linearRampToValueAtTime(1, t0 + ramp);
+      gainNode.gain.setValueAtTime(1, Math.max(t0 + ramp, t1 - ramp));
+      gainNode.gain.linearRampToValueAtTime(0, t1);
+
+      osc.connect(gainNode);
+      gainNode.connect(gainMaster);
+
+      const entry = { osc, gainNode };
+      osc.onended = () => {
+        const idx = activeNodes.indexOf(entry);
+        if (idx !== -1) activeNodes.splice(idx, 1);
+        try { osc.disconnect(); } catch (_err) {}
+        try { gainNode.disconnect(); } catch (_err) {}
+      };
+
+      osc.start(t0);
+      osc.stop(t1 + 0.002);
+      activeNodes.push(entry);
+    }
+
+    startLedSyncLoop(ctx, startTime, timeline, totalDuration, sessionId);
+
+    finishTimeoutId = setTimeout(() => {
+      if (sessionId === playbackSessionId) {
+        stopAudio();
       }
+    }, Math.ceil((totalDuration + 0.08) * 1000));
+  }
 
-      const wpm = parseInt(wpmSlider.value);
-      const frequency = parseInt(freqSlider.value);
+  playBtn.addEventListener("click", playMorseCode);
+  stopBtn.addEventListener("click", () => stopAudio());
 
-      const { timeline, totalDuration } = getMorseTimeline(morse, wpm);
+  // --- WAV Exporter ---
+  async function exportMorseWav() {
+    if (isExporting) return;
+
+    const morse = getActiveMorseString();
+    if (!morse) {
+      showToast("Please type something to export!");
+      return;
+    }
+
+    const wpm = Number(wpmSlider.value);
+    const frequency = Number(freqSlider.value);
+    const volume = Number(volSlider.value) / 100;
+
+    if (volume <= 0) {
+      showToast("Volume is 0% — increase volume to export audible WAV.");
+      return;
+    }
+
+    let timelineData;
+    try {
+      timelineData = getMorseTimeline(morse, wpm);
+    } catch (err) {
+      showToast(err.message || "Invalid Morse settings.");
+      return;
+    }
+
+    const { timeline, totalDuration } = timelineData;
+    if (timeline.length === 0) {
+      showToast("No valid Morse symbols (. or -) to export.");
+      return;
+    }
+
+    isExporting = true;
+    exportWavBtn.disabled = true;
+    exportBtnLabel.textContent = "Generating...";
+    statusText.textContent = "Generating WAV...";
+
+    try {
+      // Allow UI to paint loading state before PCM synthesis
+      await new Promise(resolve => setTimeout(resolve, 0));
 
       const sampleRate = 44100;
-      const offlineCtx = new OfflineAudioContext(1, sampleRate * totalDuration, sampleRate);
-
-      timeline.forEach(event => {
-        const osc = offlineCtx.createOscillator();
-        const gainNode = offlineCtx.createGain();
-
-        osc.frequency.setValueAtTime(frequency, event.time);
-
-        gainNode.gain.setValueAtTime(0, event.time);
-        gainNode.gain.linearRampToValueAtTime(0.2, event.time + 0.005);
-        gainNode.gain.setValueAtTime(0.2, event.time + event.duration - 0.005);
-        gainNode.gain.linearRampToValueAtTime(0, event.time + event.duration);
-
-        osc.connect(gainNode);
-        gainNode.connect(offlineCtx.destination);
-
-        osc.start(event.time);
-        osc.stop(event.time + event.duration);
+      const samples = renderMorsePcm(timeline, totalDuration, {
+        sampleRate,
+        frequency,
+        volume
       });
+      const wavBytes = encodeWavPcm16(samples, sampleRate);
+      const wavBlob = new Blob([wavBytes], { type: "audio/wav" });
 
-      statusText.textContent = 'Generating WAV...';
+      const url = URL.createObjectURL(wavBlob);
+      const link = document.createElement("a");
+      link.style.display = "none";
+      link.href = url;
+      link.download = `morseflix_${Date.now()}.wav`;
+      document.body.appendChild(link);
+      link.click();
 
-      offlineCtx.startRendering().then(renderedBuffer => {
-        const wavBlob = bufferToWav(renderedBuffer);
-        const url = URL.createObjectURL(wavBlob);
-        const a = document.createElement('a');
-        a.style.display = 'none';
-        a.href = url;
-        a.download = `morseflix_${Date.now()}.wav`;
-        document.body.appendChild(a);
-        a.click();
-        
-        setTimeout(() => {
-          document.body.removeChild(a);
-          window.URL.revokeObjectURL(url);
-        }, 100);
+      setTimeout(() => {
+        link.remove();
+        URL.revokeObjectURL(url);
+      }, 1500);
 
-        showToast('WAV downloaded successfully!');
-        statusText.textContent = 'Idle';
-      }).catch(err => {
-        console.error(err);
-        statusText.textContent = 'Export failed';
-        showToast('Failed to generate WAV.');
+      showToast("WAV downloaded successfully!");
+      statusText.textContent = isPlaying ? "Transmitting..." : "Idle";
+    } catch (err) {
+      statusText.textContent = "Export failed";
+      showToast(err && err.message ? err.message : "Failed to generate WAV.");
+    } finally {
+      isExporting = false;
+      exportWavBtn.disabled = false;
+      exportBtnLabel.textContent = "Download WAV";
+    }
+  }
+
+  exportWavBtn.addEventListener("click", exportMorseWav);
+
+  // --- Workspace Actions ---
+  clearBtn.addEventListener("click", () => {
+    inputText.value = "";
+    stopAudio();
+    runTranslation();
+    inputText.focus();
+    showToast("Workspace cleared!");
+  });
+
+  copyBtn.addEventListener("click", async () => {
+    if (!currentTranslation) {
+      showToast("Nothing to copy!");
+      return;
+    }
+    const ok = await copyTextToClipboard(currentTranslation);
+    showToast(ok ? "Copied to clipboard!" : "Copy failed — please copy manually.");
+  });
+
+  // --- History Management ---
+  function loadHistoryFromStorage() {
+    const raw = safeGetStorage(HISTORY_KEY);
+    const cleaned = sanitizeHistory(raw);
+    if (raw !== null && cleaned.length === 0) {
+      // Clean up malformed or empty storage payloads
+      safeRemoveStorage(HISTORY_KEY);
+    }
+    history = cleaned;
+  }
+
+  function persistHistory() {
+    const ok = safeSetStorage(HISTORY_KEY, JSON.stringify(history));
+    if (!ok) {
+      showToast("Saved in session (browser storage unavailable).");
+    }
+  }
+
+  function loadHistoryItem(idx) {
+    const item = history[idx];
+    if (!item) return;
+    if (item.mode === "auto" || item.mode === "text" || item.mode === "morse") {
+      selectedMode = item.mode;
+      modeButtons.forEach(btn => {
+        const isSelected = btn.dataset.mode === selectedMode;
+        btn.classList.toggle("active", isSelected);
+        btn.setAttribute("aria-pressed", String(isSelected));
       });
     }
+    inputText.value = item.orig;
+    runTranslation();
+    showToast("Loaded into workspace!");
+  }
 
-    exportWavBtn.addEventListener('click', exportMorseWav);
+  async function copyHistoryItem(idx) {
+    const item = history[idx];
+    if (!item) return;
+    const ok = await copyTextToClipboard(item.trans);
+    showToast(ok ? "Copied saved translation!" : "Copy failed.");
+  }
 
-    // --- Action Handlers ---
-    clearBtn.addEventListener('click', () => {
-      inputText.value = '';
-      runTranslation();
-      stopAudio();
-      showToast('Workspace cleared!');
-    });
-
-    copyBtn.addEventListener('click', () => {
-      if (!currentTranslation) {
-        showToast('Nothing to copy!');
-        return;
-      }
-      navigator.clipboard.writeText(currentTranslation).then(() => {
-        showToast('Copied to clipboard!');
-      }).catch(err => {
-        showToast('Copy failed.');
-      });
-    });
-
-    // Save Translation to Log
-    function renderHistory() {
-      historyList.replaceChildren();
-      if (history.length === 0) {
-        const emptyState = document.createElement('div');
-        emptyState.className = 'no-history';
-        emptyState.textContent = 'No saved translations.';
-        historyList.appendChild(emptyState);
-        return;
-      }
-      history.forEach((item, idx) => {
-        const row = document.createElement('div');
-        row.className = 'history-item';
-        const content = document.createElement('div');
-        content.className = 'history-text';
-        content.tabIndex = 0;
-        content.setAttribute('role', 'button');
-        content.setAttribute('aria-label', 'Load saved translation');
-        const original = document.createElement('span');
-        original.className = 'history-orig';
-        original.textContent = item.orig;
-        const translated = document.createElement('span');
-        translated.className = 'history-trans';
-        translated.textContent = item.trans;
-        content.append(original, translated);
-        content.addEventListener('click', () => loadHistoryItem(idx));
-        content.addEventListener('keydown', event => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            loadHistoryItem(idx);
-          }
-        });
-        const actions = document.createElement('div');
-        actions.className = 'history-actions';
-        const copyButton = document.createElement('button');
-        copyButton.className = 'history-btn';
-        copyButton.type = 'button';
-        copyButton.title = 'Copy translation';
-        copyButton.setAttribute('aria-label', 'Copy saved translation');
-        const copyIcon = document.createElement('i');
-        copyIcon.className = 'fa-solid fa-copy';
-        copyButton.appendChild(copyIcon);
-        copyButton.addEventListener('click', () => copyHistoryItem(idx));
-        const deleteButton = document.createElement('button');
-        deleteButton.className = 'history-btn';
-        deleteButton.type = 'button';
-        deleteButton.title = 'Delete item';
-        deleteButton.setAttribute('aria-label', 'Delete saved translation');
-        const deleteIcon = document.createElement('i');
-        deleteIcon.className = 'fa-solid fa-trash';
-        deleteButton.appendChild(deleteIcon);
-        deleteButton.addEventListener('click', () => deleteHistoryItem(idx));
-        actions.append(copyButton, deleteButton);
-        row.append(content, actions);
-        historyList.appendChild(row);
-      });
-    }
-
-    saveBtn.addEventListener('click', () => {
-      const orig = inputText.value.trim();
-      const trans = currentTranslation.trim();
-      if (!orig || !trans) {
-        showToast('Nothing to save!');
-        return;
-      }
-
-      // Prevent duplicate saving
-      if (history.length > 0 && history[0].orig === orig) {
-        showToast('Already saved!');
-        return;
-      }
-
-      history.unshift({ orig, trans });
-      if (history.length > 10) history.pop(); // limit to 10 logs
-      
-      localStorage.setItem('morseflix_history', JSON.stringify(history));
-      renderHistory();
-      showToast('Saved to history!');
-    });
-
-    window.copyHistoryItem = function(idx) {
-      navigator.clipboard.writeText(history[idx].trans).then(() => {
-        showToast('Copied saved translation!');
-      });
-    };
-
-    window.deleteHistoryItem = function(idx) {
-      history.splice(idx, 1);
-      localStorage.setItem('morseflix_history', JSON.stringify(history));
-      renderHistory();
-      showToast('Deleted log entry.');
-    };
-
-    window.loadHistoryItem = function(idx) {
-      inputText.value = history[idx].orig;
-      runTranslation();
-      showToast('Loaded into workspace!');
-    };
-
-    clearHistoryBtn.addEventListener('click', () => {
-      history = [];
-      localStorage.removeItem('morseflix_history');
-      renderHistory();
-      showToast('History log cleared.');
-    });
-
-    // --- Interactive Cheat Sheet ---
-    function renderCheatSheet(filter = '', tab = 'all') {
-      cheatGrid.innerHTML = '';
-      
-      Object.entries(morseMap).forEach(([char, code]) => {
-        if (char === ' ') return; // Skip space character representation
-
-        // Determine category
-        let category = 'symbols';
-        if (/[A-Z]/.test(char)) category = 'letters';
-        else if (/[0-9]/.test(char)) category = 'numbers';
-
-        // Filters
-        if (tab !== 'all' && category !== tab) return;
-        if (filter && !char.includes(filter.toUpperCase()) && !code.includes(filter)) return;
-
-        const card = document.createElement('div');
-        card.className = 'cheat-card';
-        card.onclick = () => insertCheatChar(char);
-        card.title = `Click to insert "${char}"`;
-        card.innerHTML = `
-          <span class="cheat-char">${char}</span>
-          <span class="cheat-morse">${code}</span>
-        `;
-        cheatGrid.appendChild(card);
-      });
-    }
-
-    function insertCheatChar(char) {
-      const start = inputText.selectionStart;
-      const end = inputText.selectionEnd;
-      const text = inputText.value;
-      
-      inputText.value = text.substring(0, start) + char + text.substring(end);
-      inputText.focus();
-      inputText.selectionStart = inputText.selectionEnd = start + char.length;
-      runTranslation();
-    }
-
-    // Filter dictionary
-    searchDict.addEventListener('input', (e) => {
-      const activeTab = document.querySelector('.tab-btn.active').dataset.tab;
-      renderCheatSheet(e.target.value, activeTab);
-    });
-
-    // Tab buttons
-    document.querySelectorAll('.tab-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-        e.target.classList.add('active');
-        renderCheatSheet(searchDict.value, e.target.dataset.tab);
-      });
-    });
-
-    // --- Theme Switcher ---
-    themeToggle.addEventListener('click', () => {
-      document.body.classList.toggle('light-mode');
-      const isLight = document.body.classList.contains('light-mode');
-      localStorage.setItem('morseflix_theme', isLight ? 'light' : 'dark');
-      showToast(`Switched to ${isLight ? 'Light' : 'Dark'} Mode!`);
-    });
-
-    // Initialize Theme
-    const savedTheme = localStorage.getItem('morseflix_theme');
-    if (savedTheme === 'light') {
-      document.body.classList.add('light-mode');
-    }
-
-    // --- Slider UI Sync ---
-    wpmSlider.addEventListener('input', (e) => {
-      wpmVal.textContent = `${e.target.value} WPM`;
-    });
-    freqSlider.addEventListener('input', (e) => {
-      freqVal.textContent = `${e.target.value} Hz`;
-    });
-    volSlider.addEventListener('input', (e) => {
-      volVal.textContent = `${e.target.value}%`;
-    });
-
-    // --- Toast Notification Overlay ---
-    function showToast(msg) {
-      const toast = document.getElementById('toast');
-      document.getElementById('toastMsg').textContent = msg;
-      
-      gsap.killTweensOf(toast);
-      gsap.set(toast, { y: 50, opacity: 0 });
-      
-      gsap.to(toast, {
-        y: 0,
-        opacity: 1,
-        duration: 0.4,
-        ease: "power2.out",
-        onStart: () => { toast.style.pointerEvents = 'auto'; }
-      });
-
-      gsap.to(toast, {
-        y: 20,
-        opacity: 0,
-        delay: 2.2,
-        duration: 0.4,
-        ease: "power2.in",
-        onComplete: () => { toast.style.pointerEvents = 'none'; }
-      });
-    }
-
-    // --- Animations on Load ---
-    gsap.from(".logo", { y: -50, opacity: 0, duration: 1, ease: "back.out(1.7)" });
-    gsap.from("#translatorCard", { x: -80, opacity: 0, duration: 0.8, ease: "power2.out" });
-    gsap.from(".card:not(#translatorCard)", { x: 80, opacity: 0, duration: 0.8, stagger: 0.15, ease: "power2.out" });
-
-    // --- App Init ---
+  function deleteHistoryItem(idx) {
+    if (idx < 0 || idx >= history.length) return;
+    history.splice(idx, 1);
+    persistHistory();
     renderHistory();
-    renderCheatSheet();
+    showToast("Deleted log entry.");
+  }
+
+  function renderHistory() {
+    historyList.replaceChildren();
+    if (history.length === 0) {
+      const emptyState = document.createElement("div");
+      emptyState.className = "no-history";
+      emptyState.textContent = "No saved translations.";
+      historyList.appendChild(emptyState);
+      return;
+    }
+
+    history.forEach((item, idx) => {
+      const row = document.createElement("div");
+      row.className = "history-item";
+
+      const loadButton = document.createElement("button");
+      loadButton.type = "button";
+      loadButton.className = "history-text";
+      loadButton.setAttribute("aria-label", `Load saved translation: ${item.orig}`);
+
+      const original = document.createElement("span");
+      original.className = "history-orig";
+      original.textContent = item.orig;
+
+      const translated = document.createElement("span");
+      translated.className = "history-trans";
+      translated.textContent = item.trans;
+
+      loadButton.append(original, translated);
+      loadButton.addEventListener("click", () => loadHistoryItem(idx));
+
+      const actions = document.createElement("div");
+      actions.className = "history-actions";
+
+      const copyButton = document.createElement("button");
+      copyButton.className = "history-btn";
+      copyButton.type = "button";
+      copyButton.title = "Copy translation";
+      copyButton.setAttribute("aria-label", `Copy translation for ${item.orig}`);
+      copyButton.appendChild(createCopyIcon());
+      copyButton.addEventListener("click", () => copyHistoryItem(idx));
+
+      const deleteButton = document.createElement("button");
+      deleteButton.className = "history-btn";
+      deleteButton.type = "button";
+      deleteButton.title = "Delete entry";
+      deleteButton.setAttribute("aria-label", `Delete saved translation ${item.orig}`);
+      deleteButton.appendChild(createTrashIcon());
+      deleteButton.addEventListener("click", () => deleteHistoryItem(idx));
+
+      actions.append(copyButton, deleteButton);
+      row.append(loadButton, actions);
+      historyList.appendChild(row);
+    });
+  }
+
+  saveBtn.addEventListener("click", () => {
+    const orig = inputText.value.trim();
+    const trans = currentTranslation.trim();
+    if (!orig || !trans) {
+      showToast("Nothing to save!");
+      return;
+    }
+
+    const existingIdx = history.findIndex(
+      entry => entry.orig === orig && (entry.mode || selectedMode) === selectedMode
+    );
+    if (existingIdx === 0) {
+      showToast("Already saved!");
+      return;
+    }
+    if (existingIdx > 0) {
+      history.splice(existingIdx, 1);
+    }
+
+    history.unshift({ orig, trans, mode: selectedMode });
+    if (history.length > MAX_HISTORY_ITEMS) {
+      history.length = MAX_HISTORY_ITEMS;
+    }
+
+    persistHistory();
+    renderHistory();
+    showToast("Saved to history!");
+  });
+
+  clearHistoryBtn.addEventListener("click", () => {
+    if (history.length === 0) {
+      showToast("History log is already empty.");
+      return;
+    }
+    history = [];
+    safeRemoveStorage(HISTORY_KEY);
+    renderHistory();
+    showToast("History log cleared.");
+  });
+
+  // --- Interactive Dictionary ---
+  function getActiveTab() {
+    const active = tabButtons.find(btn => btn.classList.contains("active"));
+    return active ? active.dataset.tab : "all";
+  }
+
+  function insertCheatChar(char) {
+    // Prevent inserting ".", "-", or "/" into an empty Auto box from flipping to Morse mode
+    if (selectedMode === "auto" && !inputText.value.trim() && (char === "." || char === "-" || char === "/")) {
+      setInputMode("text");
+    }
+
+    const start = typeof inputText.selectionStart === "number" ? inputText.selectionStart : inputText.value.length;
+    const end = typeof inputText.selectionEnd === "number" ? inputText.selectionEnd : inputText.value.length;
+    const text = inputText.value;
+
+    inputText.value = text.slice(0, start) + char + text.slice(end);
+    inputText.focus();
+    const nextPos = start + char.length;
+    inputText.setSelectionRange(nextPos, nextPos);
+    runTranslation();
+  }
+
+  function renderCheatSheet(filter = "", tab = "all") {
+    cheatGrid.replaceChildren();
+    const normalizedFilter = filter.trim().toUpperCase();
+    let matchCount = 0;
+
+    Object.entries(morseMap).forEach(([char, code]) => {
+      if (char === " ") return;
+
+      let category = "symbols";
+      if (/^[A-Z]$/.test(char)) category = "letters";
+      else if (/^[0-9]$/.test(char)) category = "numbers";
+
+      if (tab !== "all" && category !== tab) return;
+      if (
+        normalizedFilter &&
+        !char.includes(normalizedFilter) &&
+        !code.includes(filter.trim())
+      ) {
+        return;
+      }
+
+      matchCount += 1;
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "cheat-card";
+      card.title = `Insert "${char}" (${code})`;
+      card.setAttribute("aria-label", `Insert ${char}, Morse code ${code}`);
+      card.addEventListener("click", () => insertCheatChar(char));
+
+      const charSpan = document.createElement("span");
+      charSpan.className = "cheat-char";
+      charSpan.textContent = char;
+
+      const morseSpan = document.createElement("span");
+      morseSpan.className = "cheat-morse";
+      morseSpan.textContent = code;
+
+      card.append(charSpan, morseSpan);
+      cheatGrid.appendChild(card);
+    });
+
+    if (matchCount === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-dict";
+      empty.textContent = "No matching characters found.";
+      cheatGrid.appendChild(empty);
+    }
+  }
+
+  searchDict.addEventListener("input", event => {
+    renderCheatSheet(event.target.value, getActiveTab());
+  });
+
+  tabButtons.forEach(btn => {
+    btn.addEventListener("click", () => {
+      tabButtons.forEach(b => {
+        b.classList.remove("active");
+        b.setAttribute("aria-selected", "false");
+      });
+      btn.classList.add("active");
+      btn.setAttribute("aria-selected", "true");
+      renderCheatSheet(searchDict.value, btn.dataset.tab);
+    });
+  });
+
+  // --- Theme Switcher ---
+  function applyTheme(theme) {
+    const normalized = normalizeTheme(theme);
+    const isLight = normalized === "light";
+    document.body.classList.toggle("light-mode", isLight);
+    themeToggle.setAttribute("aria-pressed", String(isLight));
+    themeToggle.setAttribute("aria-label", isLight ? "Switch to dark mode" : "Switch to light mode");
+    if (themeBtnText) {
+      themeBtnText.textContent = isLight ? "Dark Mode" : "Light Mode";
+    }
+    if (themeColorMeta) {
+      themeColorMeta.setAttribute("content", isLight ? "#f4f4f6" : "#0a0a0a");
+    }
+  }
+
+  themeToggle.addEventListener("click", () => {
+    const nextTheme = document.body.classList.contains("light-mode") ? "dark" : "light";
+    applyTheme(nextTheme);
+    safeSetStorage(THEME_KEY, nextTheme);
+    showToast(`Switched to ${nextTheme === "light" ? "Light" : "Dark"} Mode!`);
+  });
+
+  // --- Slider UI Sync ---
+  wpmSlider.addEventListener("input", event => {
+    wpmVal.textContent = `${event.target.value} WPM`;
+  });
+
+  freqSlider.addEventListener("input", event => {
+    freqVal.textContent = `${event.target.value} Hz`;
+  });
+
+  volSlider.addEventListener("input", event => {
+    volVal.textContent = `${event.target.value}%`;
+    if (isPlaying && masterGain && audioCtx && audioCtx.state === "running") {
+      const nextGain = (Number(event.target.value) / 100) * 0.25;
+      masterGain.gain.setTargetAtTime(nextGain, audioCtx.currentTime, 0.015);
+      statusText.textContent = nextGain === 0 ? "Transmitting (Muted)..." : "Transmitting...";
+    }
+  });
+
+  // Clean up audio if tab is closed/hidden unexpectedly? Keep playing on tab switch, stop on pagehide.
+  window.addEventListener("pagehide", () => {
+    stopAudio({ silentStatus: true });
+    if (audioCtx && audioCtx.state !== "closed") {
+      try { audioCtx.close(); } catch (_err) {}
+    }
+  });
+
+  // --- App Init ---
+  applyTheme(safeGetStorage(THEME_KEY));
+  loadHistoryFromStorage();
+  renderHistory();
+  renderCheatSheet();
+  runTranslation();
+})();
