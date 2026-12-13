@@ -347,12 +347,37 @@ textarea:focus {
   background: rgba(217, 8, 19, 0.14);
   border: 1px solid rgba(217, 8, 19, 0.45);
   color: var(--text-main);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.translation-notice[hidden] {
+  display: none;
 }
 
 .translation-notice.info {
   background: var(--surface-subtle);
   border-color: var(--border);
   color: var(--text-sub);
+}
+
+.notice-action-btn {
+  background: transparent;
+  color: var(--accent-text);
+  border: 1px solid var(--border);
+  padding: 4px 10px;
+  min-height: 28px;
+  font-size: 0.78rem;
+  border-radius: 6px;
+}
+
+.notice-action-btn:hover:not(:disabled) {
+  background: rgba(217, 8, 19, 0.14);
+  box-shadow: none;
+  transform: none;
 }
 
 /* Output Card */

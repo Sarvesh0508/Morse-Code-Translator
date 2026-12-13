@@ -101,7 +101,12 @@ test("detects Morse vs text reliably and handles empty/ambiguous inputs", () => 
   assert.equal(core.isMorse("... a"), false);
 });
 
-test("calculates WPM timing units accurately", () => {
+test("calculates WPM timing units accurately across slow, normal, and fast speeds", () => {
+  const t10 = core.getTimingUnitSeconds(10);
+  assert.ok(Math.abs(t10.dot - 0.12) < 1e-9);
+  assert.ok(Math.abs(t10.dash - 0.36) < 1e-9);
+  assert.ok(Math.abs(t10.wordGap - 0.84) < 1e-9);
+
   const t20 = core.getTimingUnitSeconds(20);
   assert.ok(Math.abs(t20.dot - 0.06) < 1e-9);
   assert.ok(Math.abs(t20.dash - 0.18) < 1e-9);
@@ -109,9 +114,23 @@ test("calculates WPM timing units accurately", () => {
   assert.ok(Math.abs(t20.letterGap - 0.18) < 1e-9);
   assert.ok(Math.abs(t20.wordGap - 0.42) < 1e-9);
 
-  const t10 = core.getTimingUnitSeconds(10);
-  assert.ok(Math.abs(t10.dot - 0.12) < 1e-9);
-  assert.ok(Math.abs(t10.wordGap - 0.84) < 1e-9);
+  const t45 = core.getTimingUnitSeconds(45);
+  assert.ok(Math.abs(t45.dot - 1.2 / 45) < 1e-9);
+  assert.ok(Math.abs(t45.dash - (1.2 / 45) * 3) < 1e-9);
+
+  // Ultra-fast speed PCM rendering clamps ramp without error
+  const fastTimeline = core.getMorseTimeline(".-", 150);
+  const fastPcm = core.renderMorsePcm(fastTimeline.timeline, fastTimeline.totalDuration, {
+    sampleRate: 44100,
+    frequency: 800,
+    volume: 0.5
+  });
+  assert.ok(fastPcm.length > 0);
+});
+
+test("rejects oversized timeline input safely", () => {
+  const huge = ".".repeat(core.MAX_TIMELINE_INPUT_CHARS + 1);
+  assert.throws(() => core.getMorseTimeline(huge, 20), RangeError);
 });
 
 test("generates exact intra-character, letter, and 7-dot word gaps in timeline", () => {

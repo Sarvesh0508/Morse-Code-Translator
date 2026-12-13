@@ -8,6 +8,7 @@
   const UNSUPPORTED_CHAR = "\uFFFD";
   const MAX_HISTORY_ITEMS = 10;
   const MAX_HISTORY_TEXT_LENGTH = 20000;
+  const MAX_TIMELINE_INPUT_CHARS = 50000;
   const MAX_WAV_DURATION_SECONDS = 300; // 5 minutes max to protect browser memory
 
   const morseMap = Object.freeze({
@@ -164,7 +165,11 @@
 
   function getMorseTimeline(value, speed) {
     const { dot, dash, symbolGap, letterGap, wordGap } = getTimingUnitSeconds(speed);
-    const source = normalizeLineEndings(value).replace(/\n/g, " / ").trim();
+    const rawString = String(value ?? "");
+    if (rawString.length > MAX_TIMELINE_INPUT_CHARS) {
+      throw new RangeError(`Input exceeds maximum audio length (${MAX_TIMELINE_INPUT_CHARS} characters).`);
+    }
+    const source = normalizeLineEndings(rawString).replace(/\n/g, " / ").trim();
     const timeline = [];
 
     if (!source) {
@@ -367,6 +372,7 @@
   return Object.freeze({
     UNSUPPORTED_CHAR,
     MAX_HISTORY_ITEMS,
+    MAX_TIMELINE_INPUT_CHARS,
     MAX_WAV_DURATION_SECONDS,
     morseMap,
     revMap,
