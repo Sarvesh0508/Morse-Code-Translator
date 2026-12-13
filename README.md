@@ -80,6 +80,16 @@ The audio engine schedules oscillator and gain nodes on the Web Audio timeline. 
 
 Do not store passwords or sensitive information in browser history. Anyone with access to the same browser profile may be able to view saved entries.
 
+## Development and tests
+
+Node.js 22 or newer is recommended for the zero-dependency quality checks. No runtime package installation is required.
+
+```bash
+npm test
+```
+
+The GitHub Actions workflow runs the test suite for pushes to the main and portfolio upgrade branches and for pull requests targeting main. These automated checks complement, rather than replace, browser-based manual testing.
+
 ## Vercel deployment
 
 This is a static HTML application. Recommended settings:
