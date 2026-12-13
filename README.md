@@ -57,13 +57,18 @@ Morse-Code-Translator/
 ├── index.html                  # Semantic markup, accessibility landmarks, inline SVG icons
 ├── styles.css                  # Responsive design, WCAG AA theme tokens, focus & motion rules
 ├── morse-core.js               # UMD pure module: maps, translation, ITU timing, PCM/WAV, storage sanitizers
-├── app.js                      # Browser UI controller: DOM events, Web Audio playback, LED sync, clipboard
+├── wav-worker.js               # Dedicated Web Worker for non-blocking PCM synthesis & WAV encoding
+├── app.js                      # Browser UI controller: DOM events, Web Audio playback, LED sync, Worker client
 ├── tests/
 │   ├── morse-core.test.js      # Unit tests for mappings, round-trips, timing, WAV headers, sanitization
-│   └── app-integration.test.js # Integration tests running app.js against a simulated DOM & storage harness
+│   └── app-integration.test.js # Integration tests running app.js & wav-worker.js in a Node DOM harness
+├── e2e/
+│   ├── morseflix.spec.js       # Real-browser Chromium Playwright suite (translation, audio, Worker WAV, a11y, 7 viewports)
+│   └── server.js               # Lightweight static server for Playwright tests
+├── playwright.config.js        # Playwright Chromium config (screenshots & traces retained on failure)
 ├── .github/workflows/quality.yml
 ├── docs/                       # Verified desktop and mobile screenshots
-└── package.json                # Zero-dependency check & test scripts
+└── package.json                # Node test/check scripts & Playwright devDependency
 ```
 
 `morse-core.js` is packaged as a UMD module (`module.exports` in Node.js, `window.MorseCore` in the browser) so the exact translation, timing, WAV synthesis, and storage validation functions run directly under Node's test runner without a build step or bundler.
@@ -106,9 +111,12 @@ $$\text{dot} = \frac{1.2}{\text{WPM}} \text{ seconds}$$
 
 ## WAV Export
 
-Instead of spawning thousands of `OfflineAudioContext` oscillator nodes (which can stall the main thread on long inputs), `morse-core.js` synthesizes the waveform directly into a typed `Float32Array` (`renderMorsePcm`) at `44100 Hz` using the selected frequency, volume, and anti-click linear ramps, capped at 300 seconds to protect browser memory.
+To keep the UI responsive even on long messages, WAV generation runs inside a dedicated Web Worker ([`wav-worker.js`](wav-worker.js)):
 
-`encodeWavPcm16` then writes a standard **44-byte RIFF/WAVE header** (`AudioFormat = 1` PCM, `1` channel mono, `44100 Hz` sample rate, `88200` byte rate, `2`-byte block align, `16` bits per sample) followed by little-endian 16-bit signed PCM samples, packages it as an `audio/wav` `Blob`, triggers download, and revokes the object URL.
+1. `app.js` computes the timeline and posts serializable parameters to `wav-worker.js`, displaying progress percentages (`Generating WAV (%)...`) and locking the export button against duplicate clicks.
+2. `wav-worker.js` calls `MorseCore.renderMorsePcm` (`44100 Hz`, anti-click linear ramps, 300-second / 50,000-character caps) and `MorseCore.encodeWavPcm16` (standard **44-byte RIFF/WAVE header** + 16-bit mono signed PCM), transferring the resulting `ArrayBuffer` back to the main thread with zero copy overhead.
+3. If `Worker` creation is unavailable or fails, `app.js` falls back seamlessly to main-thread synthesis; navigating away terminates any active worker cleanly.
+4. `app.js` wraps the bytes in an `audio/wav` `Blob`, triggers download, and revokes the object URL after 1500 ms.
 
 ## Local Setup
 
@@ -124,13 +132,15 @@ Open [http://localhost:8000](http://localhost:8000) in a modern browser (or use 
 
 ## Testing
 
-Node.js 22+ is recommended for running syntax checks and the automated test suite (`node --test`):
+Node.js 22+ is recommended:
 
 ```bash
-npm run check
+npm test         # Run Node unit & integration tests (tests/*.test.js)
+npm run check    # Run syntax checks (app.js, morse-core.js, wav-worker.js) + npm test
+npm run test:e2e # Run Chromium Playwright real-browser tests (after npm install && npx playwright install chromium)
 ```
 
-`npm run check` runs `node --check app.js`, `node --check morse-core.js`, and all tests in `tests/morse-core.test.js` and `tests/app-integration.test.js`. GitHub Actions runs `npm run check` automatically on pushes and pull requests to `main`.
+GitHub Actions runs `npm test`, `npm run check`, and `npm run test:e2e` automatically on pushes and pull requests to `main`, uploading screenshots and traces if any browser test fails.
 
 ## Deployment (Vercel)
 

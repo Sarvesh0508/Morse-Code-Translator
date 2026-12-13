@@ -210,7 +210,9 @@ test("renders PCM audio and generates valid 16-bit mono WAV header and samples",
   assert.equal(ascii(36, 4), "data");
   assert.equal(view.getUint32(40, true), samples.length * 2);
 
-  // Excessive duration is rejected safely instead of freezing
+  // Maximum permitted duration (300s) succeeds while >300s is rejected safely
+  const maxSamples = core.renderMorsePcm(timeline, 300, { sampleRate: 8000, frequency: 700, volume: 0.5 });
+  assert.equal(maxSamples.length, 300 * 8000);
   assert.throws(
     () => core.renderMorsePcm(timeline, 301, { sampleRate, frequency: 700, volume: 0.5 }),
     RangeError

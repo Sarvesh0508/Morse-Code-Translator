@@ -70,6 +70,10 @@
   let isPlaying = false;
   let isExporting = false;
   let toastTimeoutId = null;
+  let wavWorker = null;
+  let wavWorkerUnsupported = false;
+  let wavJobSeq = 0;
+  let pendingWavJob = null;
 
   // --- Safe Storage Helpers ---
   function safeGetStorage(key) {
@@ -522,7 +526,132 @@
   playBtn.addEventListener("click", playMorseCode);
   stopBtn.addEventListener("click", () => stopAudio({ reason: "stopped" }));
 
-  // --- WAV Exporter ---
+  // --- WAV Exporter (Web Worker + Fallback) ---
+  function terminateWavWorker(reasonMessage = "") {
+    if (wavWorker) {
+      try {
+        wavWorker.terminate();
+      } catch (_err) {
+        // Ignore terminate errors
+      }
+      wavWorker = null;
+    }
+    if (pendingWavJob) {
+      const { reject } = pendingWavJob;
+      pendingWavJob = null;
+      if (reasonMessage) {
+        reject(new Error(reasonMessage));
+      }
+    }
+  }
+
+  function ensureWavWorker() {
+    if (wavWorkerUnsupported || typeof window.Worker !== "function") {
+      return null;
+    }
+    if (wavWorker) return wavWorker;
+
+    try {
+      const worker = new Worker("wav-worker.js");
+      worker.addEventListener("message", event => {
+        const data = event.data;
+        if (!data || !pendingWavJob || data.id !== pendingWavJob.id) return;
+
+        if (data.type === "progress") {
+          pendingWavJob.onProgress?.(data.percent);
+          return;
+        }
+        if (data.type === "result") {
+          const { resolve } = pendingWavJob;
+          pendingWavJob = null;
+          resolve(new Uint8Array(data.wavBuffer));
+          return;
+        }
+        if (data.type === "error") {
+          const { reject } = pendingWavJob;
+          pendingWavJob = null;
+          reject(new Error(data.message || "WAV synthesis failed."));
+        }
+      });
+
+      worker.addEventListener("error", event => {
+        const job = pendingWavJob;
+        pendingWavJob = null;
+        wavWorkerUnsupported = true;
+        terminateWavWorker();
+        if (job) {
+          const err = new Error(event?.message || "WAV worker failed.");
+          err.workerInitOrRuntimeFailure = true;
+          job.reject(err);
+        }
+      });
+
+      worker.addEventListener("messageerror", () => {
+        const job = pendingWavJob;
+        pendingWavJob = null;
+        terminateWavWorker();
+        if (job) {
+          const err = new Error("WAV worker returned unreadable data.");
+          err.workerInitOrRuntimeFailure = true;
+          job.reject(err);
+        }
+      });
+
+      wavWorker = worker;
+      return wavWorker;
+    } catch (_err) {
+      wavWorkerUnsupported = true;
+      return null;
+    }
+  }
+
+  function synthesizeWavBytesInWorker(payload, onProgress) {
+    const worker = ensureWavWorker();
+    if (!worker) return null;
+
+    const jobId = ++wavJobSeq;
+    return new Promise((resolve, reject) => {
+      pendingWavJob = { id: jobId, resolve, reject, onProgress };
+      try {
+        worker.postMessage({ id: jobId, ...payload });
+      } catch (err) {
+        pendingWavJob = null;
+        terminateWavWorker();
+        reject(err);
+      }
+    });
+  }
+
+  async function generateWavBytes(timeline, totalDuration, options, onProgress) {
+    const payload = {
+      timeline,
+      totalDuration,
+      sampleRate: options.sampleRate,
+      frequency: options.frequency,
+      volume: options.volume
+    };
+
+    const workerPromise = synthesizeWavBytesInWorker(payload, onProgress);
+    if (workerPromise) {
+      try {
+        return await workerPromise;
+      } catch (err) {
+        // Fall back to main-thread synthesis only if the Worker itself failed to load/run
+        if (!err || !err.workerInitOrRuntimeFailure) {
+          throw err;
+        }
+      }
+    }
+
+    // Fallback when Web Worker is unavailable or blocked (e.g., restricted context)
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const samples = renderMorsePcm(timeline, totalDuration, {
+      ...options,
+      onProgress
+    });
+    return encodeWavPcm16(samples, options.sampleRate);
+  }
+
   async function exportMorseWav() {
     if (isExporting) return;
 
@@ -561,16 +690,16 @@
     statusText.textContent = "Generating WAV...";
 
     try {
-      // Allow UI to paint loading state before PCM synthesis
-      await new Promise(resolve => setTimeout(resolve, 0));
-
-      const sampleRate = 44100;
-      const samples = renderMorsePcm(timeline, totalDuration, {
-        sampleRate,
-        frequency,
-        volume
-      });
-      const wavBytes = encodeWavPcm16(samples, sampleRate);
+      const wavBytes = await generateWavBytes(
+        timeline,
+        totalDuration,
+        { sampleRate: 44100, frequency, volume },
+        percent => {
+          if (isExporting) {
+            statusText.textContent = `Generating WAV (${percent}%)...`;
+          }
+        }
+      );
       const wavBlob = new Blob([wavBytes], { type: "audio/wav" });
 
       const url = URL.createObjectURL(wavBlob);
@@ -890,9 +1019,10 @@
     }
   });
 
-  // Clean up audio if tab is closed/hidden unexpectedly? Keep playing on tab switch, stop on pagehide.
+  // Clean up audio and worker resources on page navigation/unload
   window.addEventListener("pagehide", () => {
-    stopAudio({ silentStatus: true });
+    stopAudio({ silentStatus: true, reason: "idle" });
+    terminateWavWorker("Navigation interrupted WAV export.");
     if (audioCtx && audioCtx.state !== "closed") {
       try { audioCtx.close(); } catch (_err) {}
     }

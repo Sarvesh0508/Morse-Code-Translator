@@ -3,7 +3,11 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "test": "node --test",
-    "check": "node --check app.js && node --check morse-core.js && npm test"
+    "test": "node --test tests/*.test.js",
+    "test:e2e": "playwright test",
+    "check": "node --check app.js && node --check morse-core.js && node --check wav-worker.js && npm test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0"
   }
 }
