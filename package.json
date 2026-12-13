@@ -4,6 +4,6 @@
   "private": true,
   "scripts": {
     "test": "node --test",
-    "check": "node --check app.js && node --check morse-core.js && node --test"
+    "check": "node --check app.js && node --check morse-core.js && npm test"
   }
 }
