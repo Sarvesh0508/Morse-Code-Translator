@@ -5,7 +5,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const core = require("../morse-core");
 
-function createFakeDom(initialStorage = {}) {
+function createFakeDom(initialStorage = {}, options = {}) {
   const elementsById = new Map();
   const modeButtons = [];
   const tabButtons = [];
@@ -61,9 +61,9 @@ function createFakeDom(initialStorage = {}) {
       focus: () => {},
       select: () => {},
       setSelectionRange: (s, e) => { el.selectionStart = s; el.selectionEnd = e; },
-      appendChild: child => { el.children.push(child); return child; },
-      append: (...nodes) => { el.children.push(...nodes); },
-      replaceChildren: (...nodes) => { el.children = [...nodes]; },
+      appendChild: child => { el.children.push(child); el.textContent += child.textContent || ""; return child; },
+      append: (...nodes) => { el.children.push(...nodes); el.textContent += nodes.map(n => n.textContent || "").join(""); },
+      replaceChildren: (...nodes) => { el.children = [...nodes]; el.textContent = nodes.map(n => n.textContent || "").join(""); },
       remove: () => {}
     };
     el.classList = makeClassList(el);
@@ -85,6 +85,8 @@ function createFakeDom(initialStorage = {}) {
   elementsById.get("wpmSlider").value = "20";
   elementsById.get("freqSlider").value = "700";
   elementsById.get("volSlider").value = "50";
+  elementsById.get("stopBtn").disabled = true;
+  elementsById.get("statusText").textContent = "Idle";
 
   ["auto", "text", "morse"].forEach((mode, i) => {
     const b = makeElement("button", null, { mode });
@@ -124,6 +126,7 @@ function createFakeDom(initialStorage = {}) {
   const windowObj = {
     MorseCore: core,
     localStorage,
+    AudioContext: options.AudioContext,
     addEventListener: (type, fn) => {
       if (!windowListeners.has(type)) windowListeners.set(type, []);
       windowListeners.get(type).push(fn);
@@ -185,11 +188,14 @@ test("app translates text, Morse, handles manual mode override, and shows notice
   assert.equal(badge.textContent, "Detected: Text");
   assert.equal(notice.hidden, true);
 
-  // Auto Morse -> Text
+  // Auto Morse -> Text shows quick override button inside notice
   input.value = ".... .. / - .... . .-. .";
   input.dispatchEvent({ type: "input" });
   assert.equal(output.textContent, "HI THERE");
   assert.equal(badge.textContent, "Detected: Morse Code");
+  assert.equal(notice.children.length, 2);
+  notice.children[1].click(); // quick "Use Text → Morse" button
+  assert.equal(badge.textContent, "Locked: Text → Morse");
 
   // Manual override: Text -> Morse for "..." so punctuation can be encoded
   dom.modeButtons[1].click(); // 'text'
@@ -264,4 +270,77 @@ test("app supports theme toggle, dictionary filtering, and WAV blob generation",
   assert.equal(blob.type, "audio/wav");
   assert.ok(blob.parts[0] instanceof Uint8Array);
   assert.equal(String.fromCharCode(...blob.parts[0].slice(0, 4)), "RIFF");
+});
+
+test("app manages Playing, Stopped, Completed, and unsupported audio states cleanly", async () => {
+  class MockAudioContext {
+    constructor() {
+      this.state = "suspended";
+      this.currentTime = 0;
+      this.destination = {};
+    }
+    async resume() {
+      this.state = "running";
+    }
+    createGain() {
+      return {
+        gain: {
+          value: 0,
+          setValueAtTime: () => {},
+          linearRampToValueAtTime: () => {},
+          cancelScheduledValues: () => {},
+          setTargetAtTime: () => {}
+        },
+        connect: () => {},
+        disconnect: () => {}
+      };
+    }
+    createOscillator() {
+      return {
+        type: "sine",
+        frequency: { setValueAtTime: () => {} },
+        connect: () => {},
+        disconnect: () => {},
+        start: () => {},
+        stop: () => {},
+        onended: null
+      };
+    }
+    close() {
+      this.state = "closed";
+    }
+  }
+
+  const dom = createFakeDom({}, { AudioContext: MockAudioContext });
+  assert.equal(dom.el("statusText").textContent || "Idle", "Idle");
+  assert.equal(dom.el("stopBtn").disabled, true);
+
+  dom.el("inputText").value = "E";
+  dom.el("inputText").dispatchEvent({ type: "input" });
+  dom.el("wpmSlider").value = "45";
+
+  // Start playback -> transitions to Playing and enables Stop
+  dom.el("playBtn").click();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(dom.el("statusText").textContent, "Playing — Transmitting...");
+  assert.equal(dom.el("stopBtn").disabled, false);
+
+  // Stop playback -> transitions to Stopped and disables Stop
+  dom.el("stopBtn").click();
+  assert.equal(dom.el("statusText").textContent, "Stopped");
+  assert.equal(dom.el("stopBtn").disabled, true);
+
+  // Replay and let natural completion timer finish -> transitions to Completed
+  dom.el("playBtn").click();
+  await new Promise(resolve => setTimeout(resolve, 420));
+  assert.equal(dom.el("statusText").textContent, "Completed");
+  assert.equal(dom.el("stopBtn").disabled, true);
+
+  // Unsupported browser Web Audio API
+  const noAudioDom = createFakeDom();
+  noAudioDom.el("inputText").value = "E";
+  noAudioDom.el("inputText").dispatchEvent({ type: "input" });
+  noAudioDom.el("playBtn").click();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(noAudioDom.el("statusText").textContent, "Audio unsupported");
 });

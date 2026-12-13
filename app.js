@@ -179,16 +179,28 @@
   }
 
   // --- Notice Banner Helper ---
-  function setNotice(message, type = "warn") {
+  function setNotice(message, type = "warn", action = null) {
     if (!message) {
       translationNotice.hidden = true;
-      translationNotice.textContent = "";
+      translationNotice.replaceChildren();
       translationNotice.className = "translation-notice";
       return;
     }
     translationNotice.hidden = false;
-    translationNotice.textContent = message;
     translationNotice.className = type === "info" ? "translation-notice info" : "translation-notice";
+
+    const textSpan = document.createElement("span");
+    textSpan.textContent = message;
+    if (action && typeof action.label === "string" && typeof action.onClick === "function") {
+      const actionBtn = document.createElement("button");
+      actionBtn.type = "button";
+      actionBtn.className = "notice-action-btn";
+      actionBtn.textContent = action.label;
+      actionBtn.addEventListener("click", action.onClick);
+      translationNotice.replaceChildren(textSpan, actionBtn);
+    } else {
+      translationNotice.replaceChildren(textSpan);
+    }
   }
 
   function setPlaceholderOutput(message = "Start typing to see live conversion...") {
@@ -264,7 +276,14 @@
         const suffix = result.invalidGroups.length > 5 ? " ..." : "";
         setNotice(`Unrecognized Morse group(s) decoded as ?: ${preview}${suffix}`);
       } else if (selectedMode === "auto") {
-        setNotice('Detected Morse symbols (. - /). Select "Text → Morse" if you meant punctuation.', "info");
+        setNotice(
+          "Detected Morse symbols (. - /). Treating input as Morse code.",
+          "info",
+          {
+            label: "Use Text → Morse",
+            onClick: () => setInputMode("text")
+          }
+        );
       } else {
         setNotice("");
       }
@@ -297,7 +316,7 @@
     return inputText.value.trim();
   }
 
-  function clearPlaybackVisuals() {
+  function clearPlaybackVisuals(reason = "idle") {
     if (ledAnimationFrameId !== null) {
       cancelAnimationFrame(ledAnimationFrameId);
       ledAnimationFrameId = null;
@@ -308,7 +327,8 @@
     }
     blinkLight.classList.remove("active");
     isPlaying = false;
-    playBtnLabel.textContent = "Play Audio";
+    stopBtn.disabled = true;
+    playBtnLabel.textContent = reason === "completed" ? "Replay" : "Play Audio";
     playBtn.setAttribute("aria-pressed", "false");
   }
 
@@ -342,12 +362,14 @@
   }
 
   function stopAudio(options = {}) {
-    const { silentStatus = false } = options;
+    const { silentStatus = false, reason = "stopped" } = options;
     playbackSessionId += 1;
-    clearPlaybackVisuals();
+    clearPlaybackVisuals(reason);
     releaseActiveAudioNodes();
     if (!silentStatus && !isExporting) {
-      statusText.textContent = "Idle";
+      if (reason === "completed") statusText.textContent = "Completed";
+      else if (reason === "stopped") statusText.textContent = "Stopped";
+      else statusText.textContent = "Idle";
     }
   }
 
@@ -373,7 +395,7 @@
 
       const elapsed = ctx.currentTime - startTime;
       if (elapsed >= totalDuration) {
-        stopAudio();
+        stopAudio({ reason: "completed" });
         return;
       }
 
@@ -397,7 +419,7 @@
   }
 
   async function playMorseCode() {
-    stopAudio({ silentStatus: true });
+    stopAudio({ silentStatus: true, reason: "idle" });
     const sessionId = ++playbackSessionId;
 
     const morse = getActiveMorseString();
@@ -427,6 +449,7 @@
       return;
     }
 
+    stopBtn.disabled = false;
     statusText.textContent = "Initializing audio...";
     let ctx;
     try {
@@ -438,6 +461,7 @@
     if (sessionId !== playbackSessionId) return;
 
     if (!ctx) {
+      stopBtn.disabled = true;
       statusText.textContent = "Audio unsupported";
       showToast("Web Audio API is unavailable in this browser.");
       return;
@@ -452,7 +476,7 @@
     isPlaying = true;
     playBtnLabel.textContent = "Replay";
     playBtn.setAttribute("aria-pressed", "true");
-    statusText.textContent = volume === 0 ? "Transmitting (Muted)..." : "Transmitting...";
+    statusText.textContent = volume === 0 ? "Playing (Muted)..." : "Playing — Transmitting...";
 
     for (const event of timeline) {
       const osc = ctx.createOscillator();
@@ -490,13 +514,13 @@
 
     finishTimeoutId = setTimeout(() => {
       if (sessionId === playbackSessionId) {
-        stopAudio();
+        stopAudio({ reason: "completed" });
       }
     }, Math.ceil((totalDuration + 0.08) * 1000));
   }
 
   playBtn.addEventListener("click", playMorseCode);
-  stopBtn.addEventListener("click", () => stopAudio());
+  stopBtn.addEventListener("click", () => stopAudio({ reason: "stopped" }));
 
   // --- WAV Exporter ---
   async function exportMorseWav() {
@@ -563,7 +587,7 @@
       }, 1500);
 
       showToast("WAV downloaded successfully!");
-      statusText.textContent = isPlaying ? "Transmitting..." : "Idle";
+      statusText.textContent = isPlaying ? "Playing — Transmitting..." : "Idle";
     } catch (err) {
       statusText.textContent = "Export failed";
       showToast(err && err.message ? err.message : "Failed to generate WAV.");
@@ -579,7 +603,7 @@
   // --- Workspace Actions ---
   clearBtn.addEventListener("click", () => {
     inputText.value = "";
-    stopAudio();
+    stopAudio({ reason: "idle" });
     runTranslation();
     inputText.focus();
     showToast("Workspace cleared!");
@@ -862,7 +886,7 @@
     if (isPlaying && masterGain && audioCtx && audioCtx.state === "running") {
       const nextGain = (Number(event.target.value) / 100) * 0.25;
       masterGain.gain.setTargetAtTime(nextGain, audioCtx.currentTime, 0.015);
-      statusText.textContent = nextGain === 0 ? "Transmitting (Muted)..." : "Transmitting...";
+      statusText.textContent = nextGain === 0 ? "Playing (Muted)..." : "Playing — Transmitting...";
     }
   });
 

@@ -2,7 +2,7 @@ name: Quality checks
 
 on:
   push:
-    branches: [main, portfolio-quality-upgrade]
+    branches: [main, feature/morseflix-phase2-upgrade]
   pull_request:
     branches: [main]
 
@@ -14,5 +14,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Run syntax checks and automated tests
+      - name: Run unit and integration tests
+        run: npm test
+      - name: Run full syntax and test check
         run: npm run check
