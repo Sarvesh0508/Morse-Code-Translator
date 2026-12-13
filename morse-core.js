@@ -242,8 +242,11 @@
     const amplitude = volume * 0.25;
     const angularStep = (2 * Math.PI * frequency) / sampleRate;
     const maxRampSamples = Math.floor(0.005 * sampleRate);
+    const onProgress = typeof options.onProgress === "function" ? options.onProgress : null;
+    const progressStep = timeline.length >= 20 ? Math.max(1, Math.floor(timeline.length / 10)) : 0;
 
-    for (const event of timeline) {
+    for (let idx = 0; idx < timeline.length; idx += 1) {
+      const event = timeline[idx];
       const startSample = Math.max(0, Math.floor(event.time * sampleRate));
       const endSample = Math.min(frameCount, Math.ceil((event.time + event.duration) * sampleRate));
       const length = endSample - startSample;
@@ -260,6 +263,10 @@
           }
         }
         samples[startSample + i] = Math.sin(angularStep * i) * amplitude * env;
+      }
+
+      if (onProgress && progressStep > 0 && ((idx + 1) % progressStep === 0 || idx === timeline.length - 1)) {
+        onProgress(Math.min(95, Math.round(((idx + 1) / timeline.length) * 90)));
       }
     }
 

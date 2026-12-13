@@ -127,6 +127,7 @@ function createFakeDom(initialStorage = {}, options = {}) {
     MorseCore: core,
     localStorage,
     AudioContext: options.AudioContext,
+    Worker: options.Worker,
     addEventListener: (type, fn) => {
       if (!windowListeners.has(type)) windowListeners.set(type, []);
       windowListeners.get(type).push(fn);
@@ -136,6 +137,7 @@ function createFakeDom(initialStorage = {}, options = {}) {
   const context = {
     window: windowObj,
     document,
+    Worker: options.Worker,
     navigator: {
       clipboard: {
         writeText: async text => { copiedText = text; }
@@ -170,7 +172,8 @@ function createFakeDom(initialStorage = {}, options = {}) {
     tabButtons,
     storageMap,
     getCopiedText: () => copiedText,
-    getCreatedBlob: () => createdBlob
+    getCreatedBlob: () => createdBlob,
+    triggerWindowEvent: type => (windowListeners.get(type) || []).forEach(fn => fn({ type }))
   };
 }
 
@@ -343,4 +346,114 @@ test("app manages Playing, Stopped, Completed, and unsupported audio states clea
   noAudioDom.el("playBtn").click();
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(noAudioDom.el("statusText").textContent, "Audio unsupported");
+});
+
+test("wav-worker.js matches main-thread WAV output byte-for-byte and app handles Worker + fallback + pagehide", async () => {
+  // Run actual wav-worker.js in VM
+  const workerListeners = new Map();
+  const posted = [];
+  const workerContext = {
+    importScripts: () => {},
+    MorseCore: core,
+    self: null,
+    postMessage: (msg, transfer) => posted.push({ msg, transfer }),
+    addEventListener: (type, fn) => {
+      if (!workerListeners.has(type)) workerListeners.set(type, []);
+      workerListeners.get(type).push(fn);
+    }
+  };
+  workerContext.self = workerContext;
+  const workerCode = fs.readFileSync(path.join(__dirname, "..", "wav-worker.js"), "utf8");
+  vm.runInNewContext(workerCode, workerContext);
+
+  const { timeline, totalDuration } = core.getMorseTimeline("... --- ...", 20);
+  workerListeners.get("message").forEach(fn => fn({
+    data: { id: 1, timeline, totalDuration, sampleRate: 44100, frequency: 700, volume: 0.5 }
+  }));
+
+  const resultMsg = posted.find(p => p.msg.type === "result");
+  assert.ok(resultMsg);
+  assert.ok(resultMsg.msg.wavBuffer instanceof ArrayBuffer);
+  assert.equal(resultMsg.transfer[0], resultMsg.msg.wavBuffer);
+
+  const expectedWav = core.encodeWavPcm16(
+    core.renderMorsePcm(timeline, totalDuration, { sampleRate: 44100, frequency: 700, volume: 0.5 }),
+    44100
+  );
+  assert.deepEqual(new Uint8Array(resultMsg.msg.wavBuffer), expectedWav);
+
+  // Worker error message handling
+  posted.length = 0;
+  workerListeners.get("message").forEach(fn => fn({
+    data: { id: 2, timeline, totalDuration: 999, sampleRate: 44100, frequency: 700, volume: 0.5 }
+  }));
+  const errMsg = posted.find(p => p.msg.type === "error");
+  assert.ok(errMsg);
+  assert.match(errMsg.msg.message, /exceeds 300 seconds/);
+
+  // App using Worker: repeated export clicks guarded & pagehide terminates worker
+  let terminated = false;
+  class FakeWorker {
+    constructor() {
+      this.listeners = new Map();
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    postMessage(payload) {
+      setTimeout(() => {
+        if (terminated) return;
+        const samples = core.renderMorsePcm(payload.timeline, payload.totalDuration, payload);
+        const wav = core.encodeWavPcm16(samples, payload.sampleRate);
+        (this.listeners.get("message") || []).forEach(fn => fn({
+          data: { type: "result", id: payload.id, wavBuffer: wav.buffer }
+        }));
+      }, 20);
+    }
+    terminate() {
+      terminated = true;
+    }
+  }
+
+  const workerDom = createFakeDom({}, { Worker: FakeWorker });
+  workerDom.el("inputText").value = "SOS";
+  workerDom.el("inputText").dispatchEvent({ type: "input" });
+  workerDom.el("exportWavBtn").click();
+  assert.equal(workerDom.el("exportWavBtn").disabled, true);
+  // Rapid second click must be ignored while exporting
+  workerDom.el("exportWavBtn").click();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(workerDom.el("exportWavBtn").disabled, false);
+  assert.ok(workerDom.getCreatedBlob());
+
+  // Navigation during pagehide terminates active worker
+  workerDom.triggerWindowEvent("pagehide");
+  assert.equal(terminated, true);
+
+  // Worker initialization error gracefully falls back to main-thread WAV synthesis
+  class FailingWorker {
+    constructor() {
+      this.listeners = new Map();
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    postMessage() {
+      setTimeout(() => {
+        (this.listeners.get("error") || []).forEach(fn => fn({ message: "Worker failed to load" }));
+      }, 5);
+    }
+    terminate() {}
+  }
+
+  const fallbackDom = createFakeDom({}, { Worker: FailingWorker });
+  fallbackDom.el("inputText").value = "SOS";
+  fallbackDom.el("inputText").dispatchEvent({ type: "input" });
+  fallbackDom.el("exportWavBtn").click();
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(fallbackDom.el("exportWavBtn").disabled, false);
+  assert.ok(fallbackDom.getCreatedBlob());
+  assert.equal(fallbackDom.el("toastMsg").textContent, "WAV downloaded successfully!");
 });

@@ -20,3 +20,9 @@ Desktop.ini
 # Logs and temporary files
 *.log
 *.tmp
+
+# Node & Playwright test artifacts
+node_modules/
+test-results/
+playwright-report/
+blob-report/
